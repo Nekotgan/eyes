@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>CRIMSON EYE // ASCII PROCEDURAL GAZE</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body, html {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #020203;
+      font-family: 'Courier New', Courier, monospace;
+      color: #fff;
+    }
+    #canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: crosshair;
+    }
+    .hud {
+      position: absolute;
+      top: 14px;
+      left: 18px;
+      font-size: 11px;
+      letter-spacing: 1px;
+      line-height: 1.5;
+      color: rgba(255, 255, 255, 0.4);
+      pointer-events: none;
+      z-index: 10;
+      text-shadow: 0 0 6px rgba(255, 255, 255, 0.2);
+    }
+    .hud .active { color: #ff2244; text-shadow: 0 0 10px #ff2244; font-weight: bold; }
+
+    /* CRT полосы сканирования */
+    .scanlines {
+      position: absolute;
+      top: 0; left: 0; width: 100%; height: 100%;
+      background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.3) 50%);
+      background-size: 100% 3px;
+      pointer-events: none;
+      z-index: 20;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="scanlines"></div>
+
+  <div class="hud">
+    <div>OCULAR DAEMON // PROCEDURAL_GAZE</div>
+    <div class="active">STATUS: TRACKING_OBSERVER</div>
+    <div>BLINK ENGINE: ACTIVE (CLICK / TAP TO FORCE BLINK)</div>
+  </div>
+
+  <canvas id="canvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    let W = canvas.width = window.innerWidth;
+    let H = canvas.height = window.innerHeight;
+
+    window.addEventListener('resize', () => {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    });
+
+    // Наборы символов для ASCII полутонов (от темного к яркому)
+    const GLYPHS = " .'`^",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+
+    // Отслеживание курсора / пальца
+    const target = { x: W / 2, y: H / 2 };
+    const look = { x: 0, y: 0 }; // Нормализованное смещение [-1..1]
+
+    function updateTarget(e) {
+      const cx = e.touches ? e.touches[0].clientX : e.clientX;
+      const cy = e.touches ? e.touches[0].clientY : e.clientY;
+      target.x = cx;
+      target.y = cy;
+    }
+
+    window.addEventListener('mousemove', updateTarget);
+    window.addEventListener('touchmove', (e) => { e.preventDefault(); updateTarget(e); }, { passive: false });
+    window.addEventListener('touchstart', (e) => { updateTarget(e); triggerBlink(); });
+    window.addEventListener('mousedown', () => triggerBlink());
+
+    // Механика моргания (веки)
+    let blink = 1.0; // 1 = открыт, 0 = закрыт
+    let isBlinking = false;
+    let blinkPhase = 0;
+    let nextAutoBlink = performance.now() + 3500;
+
+    function triggerBlink() {
+      if (!isBlinking) {
+        isBlinking = true;
+        blinkPhase = 0;
+      }
+    }
+
+    // Процедурный шум для волокон радужки и век
+    function pseudoNoise(x, y) {
+      const n = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+      return n - Math.floor(n);
+    }
+
+    let lastTime = performance.now();
+
+    function frame(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.1);
+      lastTime = now;
+
+      // Автоматическое редкое моргание как на видео
+      if (!isBlinking && now > nextAutoBlink) {
+        triggerBlink();
+        nextAutoBlink = now + 2500 + Math.random() * 4000;
+      }
+
+      if (isBlinking) {
+        blinkPhase += dt * 11.0;
+        // Синусоидальное движение век
+        blink = Math.max(0, 1.0 - Math.sin(Math.min(Math.PI, blinkPhase)));
+        if (blinkPhase >= Math.PI) {
+          blink = 1.0;
+          isBlinking = false;
+        }
+      }
+
+      // Центр глаза
+      const eyeCx = W / 2;
+      const eyeCy = H / 2;
+
+      // Плавное слежение зрачка за курсором
+      const desiredLookX = Math.max(-1, Math.min(1, (target.x - eyeCx) / (W * 0.45)));
+      const desiredLookY = Math.max(-1, Math.min(1, (target.y - eyeCy) / (H * 0.45)));
+
+      look.x += (desiredLookX - look.x) * dt * 7.0;
+      look.y += (desiredLookY - look.y) * dt * 7.0;
+
+      // Очистка
+      ctx.fillStyle = '#020203';
+      ctx.fillRect(0, 0, W, H);
+
+      // Шаг сетки ASCII символов (размер шрифта)
+      const cellW = 8;
+      const cellH = 11;
+      ctx.font = `${cellH}px monospace`;
+
+      const cols = Math.ceil(W / cellW);
+      const rows = Math.ceil(H / cellH);
+
+      // Базовые радиусы глаза (масштабируются под экран)
+      const baseScale = Math.min(W, H) * 0.42;
+      const eyeWidth = baseScale * 1.55;
+      const eyeHeight = baseScale * 0.88 * blink;
+
+      // Смещение зрачка
+      const irisOffsetX = look.x * baseScale * 0.32;
+      const irisOffsetY = look.y * baseScale * 0.18;
+      const irisCx = eyeCx + irisOffsetX;
+      const irisCy = eyeCy + irisOffsetY;
+
+      const irisRadius = baseScale * 0.48;
+      const pupilRadius = baseScale * 0.18 + Math.sin(now * 0.003) * (baseScale * 0.015); // Дыхание зрачка
+
+      // Проход по сетке символов
+      for (let r = 0; r < rows; r++) {
+        const y = r * cellH;
+        const dy = (y - eyeCy) / (eyeHeight + 0.001);
+
+        for (let c = 0; c < cols; c++) {
+          const x = c * cellW;
+          const dx = (x - eyeCx) / eyeWidth;
+
+          // 1. Форма миндалевидного глаза (Eyelids equation)
+          // Уравнение пересечения дуг: y^2 / (1 - x^2)
+          const eyeArch = 1.0 - dx * dx;
+          if (eyeArch <= 0) continue; // За пределами внешних уголков
+
+          const eyeShapeDist = Math.abs(dy) / Math.sqrt(eyeArch);
+
+          // Если точка за пределами сомкнутых век
+          if (eyeShapeDist > 1.0) {
+            // Тени вокруг век (ресницы и темная кожа)
+            if (eyeShapeDist < 1.25) {
+              const edgeAlpha = 1.0 - (eyeShapeDist - 1.0) / 0.25;
+              if (Math.random() < edgeAlpha * 0.45) {
+                ctx.fillStyle = 'rgba(120, 20, 30, 0.4)';
+                ctx.fillText('.', x, y);
+              }
+            }
+            continue;
+          }
+
+          // 2. Внутри глазного яблока
+          const distToIris = Math.hypot(x - irisCx, y - irisCy);
+          const angle = Math.atan2(y - irisCy, x - irisCx);
+
+          let charIndex = 0;
+          let color = '#222';
+
+          if (distToIris < pupilRadius) {
+            // ЧЕРНЫЙ ЗРАЧОК (PUPIL)
+            charIndex = Math.floor(pseudoNoise(c * 0.2, r * 0.2) * 5);
+            color = '#110406';
+          } else if (distToIris < irisRadius) {
+            // АЛАЯ РАДУЖКА (CRIMSON IRIS) с радиальными волокнами
+            const normR = (distToIris - pupilRadius) / (irisRadius - pupilRadius);
+            const fiber = Math.sin(angle * 32.0 + Math.sin(normR * 10.0)) * 0.5 + 0.5;
+            const ring = Math.sin(normR * Math.PI);
+
+            const brightness = Math.max(0.1, Math.min(1.0, fiber * 0.6 + ring * 0.5 + pseudoNoise(c, r) * 0.25));
+            charIndex = Math.floor(brightness * (GLYPHS.length - 1));
+
+            // Кроваво-красный и багровый градиент радужки
+            const red = Math.floor(160 + brightness * 95);
+            const green = Math.floor(10 + brightness * 35);
+            const blue = Math.floor(15 + brightness * 40);
+            color = `rgb(${red}, ${green}, ${blue})`;
+
+            // Блик на зрачке / радужке
+            const distToHighlight = Math.hypot(x - (irisCx - pupilRadius * 0.45), y - (irisCy - pupilRadius * 0.45));
+            if (distToHighlight < pupilRadius * 0.35) {
+              charIndex = GLYPHS.length - 2;
+              color = '#ffffff';
+            }
+          } else {
+            // СКЛЕРА (БЕЛОК ГЛАЗА) с прожилками
+            const scleraDist = (distToIris - irisRadius) / (baseScale * 0.6);
+            const vein = Math.sin(x * 0.08 + y * 0.12 + Math.sin(x * 0.04) * 3.0);
+            const isVein = Math.abs(vein) < 0.25 && scleraDist > 0.15;
+
+            const baseBright = 0.55 + pseudoNoise(c * 0.5, r * 0.5) * 0.2 - eyeShapeDist * 0.35;
+            charIndex = Math.floor(Math.max(0.1, Math.min(0.85, baseBright)) * (GLYPHS.length - 1));
+
+            if (isVein) {
+              color = '#aa2233'; // Кровеносный сосуд
+            } else {
+              const val = Math.floor(140 + baseBright * 80);
+              color = `rgb(${val}, ${Math.floor(val * 0.92)}, ${Math.floor(val * 0.9)})`;
+            }
+          }
+
+          // Тень верхнего века
+          if (dy < -0.2) {
+            const shadow = Math.min(1.0, (-dy - 0.2) * 1.5);
+            charIndex = Math.max(1, Math.floor(charIndex * (1.0 - shadow * 0.65)));
+          }
+
+          const char = GLYPHS[Math.min(charIndex, GLYPHS.length - 1)];
+          ctx.fillStyle = color;
+          ctx.fillText(char, x, y);
+        }
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
